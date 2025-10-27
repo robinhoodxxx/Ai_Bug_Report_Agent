@@ -1,14 +1,26 @@
 import os
-
 from dotenv import load_dotenv
-from langchain.chains.qa_with_sources.stuff_prompt import template
+from typing_extensions import Literal
+from langchain.agents import create_tool_calling_agent, AgentExecutor
 from langchain.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import  PydanticOutputParser
 from langchain_openai import ChatOpenAI
-from openai import OpenAI
+from pydantic import BaseModel
+from src.tools import  write_report
 
 load_dotenv()
-api_key = os.getenv("OPEN_ROUTE_API_KEY")
 
+class BugReport(BaseModel):
+    title: str
+    description: str
+    Test_Data: str
+    steps_to_reproduce: list[str]
+    expected_result: str
+    actual_result: str
+    severity: Literal["Low", "Medium", "High", "Critical"]
+    priority: Literal["Low", "Medium", "High", "Critical"]
+    environment: Literal["SIT", "PAT", "UAT", "PROD"]
+    reported_by: str
 
 universal_bug_prompt = ChatPromptTemplate.from_messages([
     (
@@ -22,7 +34,18 @@ Rules:
 - Always return a complete JSON bug report.
 - You may auto-fill severity and priority logically from the full context.
 - Steps to reproduce should be a list of concise steps derived from the user input or based on your understanding from user input
-- Ensure all details are accurate and relevant to the bug described by the user
+    Guidelines for "steps_to_reproduce":
+        - Always number each step sequentially starting from 1.
+        - Include the number directly in the text of each step.
+        - Example:
+            "steps_to_reproduce": [
+                "1. Launch the application.",
+                "2. Log in with valid credentials.",
+                "3. Click on the profile tab."
+            ]
+
+- Ensure all details are accurate and relevant to the bug described by the user.
+- Ensure you Invoke the all tools those are called in the agent Executor
 ."""
     ),
     (
@@ -38,29 +61,43 @@ Return the full bug report in this format:
 {{
   "title": "",
   "description": "",
+  "Test_Data": "",
   "steps_to_reproduce": [""],
   "expected_result": "",
   "actual_result": "",
-  "severity": "",
-  "priority": "",
-  "environment": "",
+  "severity": "Low" | "Medium" | "High"| "Critical",
+  "priority": "Low" | "Medium" | "High"| "Critical",
+  "environment": "SIT" | "PAT" | "UAT"| "PROD",
   "reported_by": ""
 }}
 
 If no existing report is provided or it's empty, start a new report."""
-    )
+    ),
+    ("placeholder", "{agent_scratchpad}")
+
 ])
 bug_text ="our cosmos application login failing even we provided correct username and password getting server error msg "
 
 
 llm = ChatOpenAI(model="openai/gpt-4o",base_url="https://openrouter.ai/api/v1",
-  api_key=api_key)
+  api_key= os.getenv("OPEN_ROUTE_API_KEY")
+)
 existing_bug_report = ""
 
-for i in range(4):
-  bug_text = input("Enter bug details: ")
-  response = llm.invoke(
-    universal_bug_prompt.format(bug_text=bug_text, existing_bug_report=existing_bug_report)
-  )
-  print(response.content)
-  existing_bug_report = response.content
+parser = PydanticOutputParser(pydantic_object=BugReport)
+tools=[write_report]
+agent = create_tool_calling_agent(
+    llm=llm,
+    prompt=universal_bug_prompt,
+    tools=tools
+)
+
+raw_res = AgentExecutor(agent=agent, tools=tools, verbose=True)
+response = raw_res.invoke(
+    {
+        "existing_bug_report": existing_bug_report,
+        "bug_text": bug_text
+    }
+)
+
+# print("Final Bug Report:", parser.parse(response.get('output')))
